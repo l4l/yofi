@@ -1,6 +1,6 @@
 [package]
 name = "yofi"
-version = "0.2.2"
+version = "0.3.0"
 authors = ["Kitsu <mail@kitsu.me>"]
 edition = "2021"
 

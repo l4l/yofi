@@ -1,4 +1,4 @@
-# Unreleased changes
+# 0.3.0 - 2026-12-10
 
 ## Features
 
@@ -6,7 +6,7 @@
 - Add flag to hide input bar.
 - Adaptive height config option.
 - Quit on outer region click.
-- Marquee-like animation for the itmes that do not fit the window.
+- Marquee-like animation for the items that do not fit the window.
 
 ## Changes
 
@@ -18,6 +18,8 @@
 
 - Handle key repeatitions properly.
 - Default may not have english glyphs.
+- Constant redraw when idle.
+- Spurious warnings about unique binary names.
 
 # 0.2.2 - 2024-03-10
 
