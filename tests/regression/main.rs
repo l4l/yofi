@@ -9,7 +9,8 @@
 
 mod snap;
 use snap::{
-    run_regression, run_regression_with_padding, test_entries, test_entries_with_long_name, Action,
+    run_partial_matches_full, run_regression, run_regression_with_padding, test_entries,
+    test_entries_with_long_name, Action,
 };
 
 #[test]
@@ -54,5 +55,85 @@ fn long_input() {
             "very long input string that goes well past the input width",
         )],
         (20, 10),
+    );
+}
+
+#[test]
+fn marquee_long_selected() {
+    // Past the 1s initial pause, scroll should be mid-animation.
+    run_regression(
+        "marquee_long_selected",
+        test_entries_with_long_name(),
+        &[Action::SimulateFrames {
+            count: 120,
+            fps: 60,
+        }],
+    );
+}
+
+const BORDER_CONFIG: &str = r##"
+bg_border_color = "#ff0000"
+bg_border_width = 4.0
+corner_radius = "20"
+"##;
+
+fn long_entry() -> String {
+    test_entries_with_long_name().remove(0)
+}
+
+#[test]
+fn marquee_partial_matches_full() {
+    run_partial_matches_full("marquee_partial", "", test_entries_with_long_name(), &[]);
+}
+
+#[test]
+fn marquee_partial_matches_full_below_other_item() {
+    let mut entries = test_entries();
+    entries.insert(1, long_entry());
+    run_partial_matches_full("marquee_partial_mid", "", entries, &[Action::NextItem]);
+}
+
+#[test]
+fn marquee_partial_matches_full_with_border() {
+    let mut entries = test_entries();
+    entries.insert(1, long_entry());
+    run_partial_matches_full(
+        "marquee_partial_border",
+        BORDER_CONFIG,
+        entries,
+        &[Action::NextItem],
+    );
+}
+
+#[test]
+fn marquee_partial_matches_full_last_row_adaptive() {
+    let mut entries = test_entries();
+    entries.truncate(3);
+    entries.push(long_entry());
+    let config = format!("adaptive_height = true\n{BORDER_CONFIG}");
+    run_partial_matches_full(
+        "marquee_partial_last_adaptive",
+        &config,
+        entries,
+        &[Action::NextItem, Action::NextItem, Action::NextItem],
+    );
+}
+
+#[test]
+fn marquee_partial_matches_full_last_row_scrolled() {
+    let mut entries = test_entries();
+    entries.insert(5, long_entry());
+    let config = format!("height = 200\n{BORDER_CONFIG}");
+    run_partial_matches_full(
+        "marquee_partial_last_scrolled",
+        &config,
+        entries,
+        &[
+            Action::NextItem,
+            Action::NextItem,
+            Action::NextItem,
+            Action::NextItem,
+            Action::NextItem,
+        ],
     );
 }

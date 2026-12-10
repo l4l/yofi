@@ -66,8 +66,8 @@ pub struct Window {
     key_modifiers: sctk::seat::keyboard::Modifiers,
     wheel_scroll_pending: f64,
 
+    qh: QueueHandle<Window>,
     loop_handle: LoopHandle<'static, Window>,
-    dirty: bool,
     exit: bool,
 
     error: Option<anyhow::Error>,
@@ -187,8 +187,8 @@ impl Window {
                 },
                 key_modifiers: Default::default(),
                 wheel_scroll_pending: 0.0,
+                qh,
                 loop_handle: event_loop.handle(),
-                dirty: true,
                 exit: false,
                 error: None,
             },
@@ -213,7 +213,7 @@ impl Window {
         if new_w != self.width || new_h != self.height {
             self.width = new_w;
             self.height = new_h;
-            self.dirty = true;
+            self.state.mark_dirty();
         }
     }
 
@@ -235,7 +235,7 @@ impl Window {
     }
 
     pub fn redraw_if_dirty(&mut self) {
-        if !self.dirty {
+        if !self.state.is_dirty() {
             return;
         }
         self.draw();
@@ -257,12 +257,16 @@ impl Window {
         }
 
         const FORMAT: protocol::wl_shm::Format = protocol::wl_shm::Format::Argb8888;
-        let mut buffer = self.buffer.take().unwrap_or_else(|| {
-            self.pool
-                .create_buffer(width, height, stride, FORMAT)
-                .expect("create buffer")
-                .0
-        });
+        let mut buffer = match self.buffer.take() {
+            Some(buffer) => buffer,
+            None => {
+                self.state.mark_dirty();
+                self.pool
+                    .create_buffer(width, height, stride, FORMAT)
+                    .expect("create buffer")
+                    .0
+            }
+        };
 
         let overlay = self.surface.is_overlay();
         let (content_w, content_h) = if overlay {
@@ -286,6 +290,7 @@ impl Window {
                     .create_buffer(width, height, stride, FORMAT)
                     .expect("create buffer");
                 buffer = second_buffer;
+                self.state.mark_dirty();
                 canvas
             }
         };
@@ -315,13 +320,18 @@ impl Window {
                 (content_w as f32, content_h as f32),
             );
         }
-        crate::render_to_buffer(&self.config, &mut self.state, self.scale, canvas, viewport);
 
-        self.surface.damage_buffer(0, 0, width, height);
+        let damage =
+            crate::render_to_buffer(&self.config, &mut self.state, self.scale, canvas, viewport);
+        self.surface
+            .damage_buffer(damage.x, damage.y, damage.width, damage.height);
+        if self.state.is_marquee_animating() {
+            self.surface.frame(&self.qh, (*self.surface).clone());
+        }
         buffer.attach_to(&self.surface).expect("buffer attach");
         self.buffer = Some(buffer);
         self.surface.commit();
-        self.dirty = false;
+        self.state.clear_dirty();
     }
 
     pub fn asked_exit(&self) -> bool {

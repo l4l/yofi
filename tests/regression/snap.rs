@@ -6,6 +6,11 @@ use yofi::window::Params;
 pub enum Action {
     Type(&'static str),
     NextItem,
+    /// Simulate `count` frame callbacks at `fps` to advance marquee animation.
+    SimulateFrames {
+        count: u32,
+        fps: u32,
+    },
 }
 
 fn to_entries(items: &[&str]) -> Vec<String> {
@@ -109,13 +114,6 @@ pub fn run_regression_with_padding(
     let mode = Mode::dialog_from_lines(entries);
     let mut state = State::new(mode);
 
-    for action in actions {
-        match action {
-            Action::Type(s) => state.append_to_input(s),
-            Action::NextItem => state.next_item(),
-        }
-    }
-
     let params: Params = config.param();
     let scale = params.scale.unwrap_or(1);
     let content_w = params.width * u32::from(scale);
@@ -128,6 +126,22 @@ pub fn run_regression_with_padding(
         (padding.0 as f32, padding.1 as f32),
         (content_w as f32, content_h as f32),
     );
+
+    for action in actions {
+        match action {
+            Action::Type(s) => state.append_to_input(s),
+            Action::NextItem => state.next_item(),
+            Action::SimulateFrames { count, fps } => {
+                // First render establishes overflow_width via the feedback channel.
+                yofi::render_to_buffer(&config, &mut state, scale, &mut buffer, viewport);
+                let frame_ms = 1000 / fps;
+                for i in 0..*count {
+                    state.update_marquee(i * frame_ms);
+                }
+            }
+        }
+    }
+
     yofi::render_to_buffer(&config, &mut state, scale, &mut buffer, viewport);
 
     let actual_rgba = unpremultiply_to_rgba(&buffer);
@@ -157,5 +171,82 @@ pub fn run_regression_with_padding(
                  Run with YOFI_BLESS=1 to update"
             );
         }
+    }
+}
+
+pub fn run_partial_matches_full(
+    name: &str,
+    config_toml: &str,
+    entries: Vec<String>,
+    actions: &[Action],
+) {
+    let config = if config_toml.is_empty() {
+        Config::default()
+    } else {
+        let path = std::env::temp_dir().join(format!("yofi-test-{name}.toml"));
+        std::fs::write(&path, config_toml).expect("write test config");
+        let config = Config::load(Some(path.clone())).expect("load test config");
+        let _ = std::fs::remove_file(path);
+        config
+    };
+    let mut state = State::new(Mode::dialog_from_lines(entries));
+
+    let params: Params = config.param();
+    let scale = params.scale.unwrap_or(1);
+    let (w, h) = (
+        params.width * u32::from(scale),
+        params.height * u32::from(scale),
+    );
+    let viewport = yofi::Viewport::full(w as i32, h as i32);
+    let mut incremental = vec![0u32; (w * h) as usize];
+
+    for action in actions {
+        match action {
+            Action::Type(s) => state.append_to_input(s),
+            Action::NextItem => state.next_item(),
+            Action::SimulateFrames { .. } => panic!("frames are simulated by this helper"),
+        }
+    }
+
+    yofi::render_to_buffer(&config, &mut state, scale, &mut incremental, viewport);
+    state.clear_dirty();
+
+    let mut partial_renders = 0;
+    for i in 0..180u32 {
+        state.update_marquee(i * 1000 / 60);
+        if !state.is_dirty() {
+            continue;
+        }
+        if state.is_marquee_only_dirty() {
+            partial_renders += 1;
+        }
+        yofi::render_to_buffer(&config, &mut state, scale, &mut incremental, viewport);
+        state.clear_dirty();
+    }
+    assert!(
+        partial_renders > 0,
+        "'{name}': partial render path never taken"
+    );
+
+    let mut full = vec![0u32; (w * h) as usize];
+    state.mark_dirty();
+    yofi::render_to_buffer(&config, &mut state, scale, &mut full, viewport);
+
+    if incremental != full {
+        let expected = unpremultiply_to_rgba(&full);
+        let actual = unpremultiply_to_rgba(&incremental);
+        let new_file = format!("tests/fixtures/{name}.new.png");
+        let diff_file = format!("tests/fixtures/{name}.diff.png");
+        save_png(&new_file, w, h, &actual);
+        save_png(&diff_file, w, h, &make_diff_image(&expected, &actual, w, h));
+        let differing = incremental
+            .iter()
+            .zip(&full)
+            .filter(|(a, b)| a != b)
+            .count();
+        panic!(
+            "'{name}': incremental render differs from full render in {differing} pixels \
+             after {partial_renders} partial renders\n  new: {new_file}\n  diff: {diff_file}"
+        );
     }
 }

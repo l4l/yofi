@@ -1,14 +1,17 @@
 use std::marker::PhantomData;
 
-use oneshot::Sender;
-use raqote::{AntialiasMode, DrawOptions, Image, Point};
+use raqote::{AntialiasMode, DrawOptions, Image, IntPoint, IntRect, Point};
 
 use super::{DrawTarget, Drawable, Space};
+use crate::feedback::{DamageRect, Feedback};
 use crate::font::{Font, FontBackend, FontColor};
 use crate::state::ContinuousMatch;
 use crate::style::Margin;
 use crate::Color;
 use unicode_segmentation::UnicodeSegmentation;
+
+// Padding past the measured text width so the shifted end-point stays past the last glyph.
+const MARQUEE_DRAW_PADDING: f32 = 100.0;
 
 pub struct Params {
     pub font: Font,
@@ -20,6 +23,7 @@ pub struct Params {
     pub fallback_icon: Option<crate::icon::Icon>,
     pub margin: Margin,
     pub hide_actions: bool,
+    pub hide_marquee: bool,
     pub action_left_margin: f32,
     pub item_spacing: f32,
     pub icon_spacing: f32,
@@ -37,7 +41,9 @@ pub struct ListView<'a, It> {
     skip_offset: usize,
     selected_item: usize,
     has_subitems: bool,
-    new_skip: Sender<usize>,
+    feedback: Feedback,
+    marquee_scroll_offset: f32,
+    selected_only: bool,
     params: &'a Params,
     _tparam: PhantomData<&'a ()>,
 }
@@ -50,6 +56,11 @@ impl Params {
         let font_size = f32::from(self.font_size * scale);
         let entry_height = font_size.max(f32::from(icon_size));
         (margin, item_spacing, entry_height)
+    }
+
+    pub fn row_step(&self, scale: u16) -> f32 {
+        let (_, item_spacing, entry_height) = self.common_bounds(scale);
+        entry_height + item_spacing
     }
 
     pub fn entries_fitted(&self, scale: u16, has_subname: bool, space: Space) -> usize {
@@ -79,7 +90,8 @@ impl<'a, It> ListView<'a, It> {
         skip_offset: usize,
         selected_item: usize,
         has_subitems: bool,
-        new_skip: Sender<usize>,
+        feedback: Feedback,
+        marquee_scroll_offset: f32,
         params: &'a Params,
     ) -> Self {
         Self {
@@ -87,10 +99,17 @@ impl<'a, It> ListView<'a, It> {
             skip_offset,
             selected_item,
             has_subitems,
-            new_skip,
+            feedback,
+            marquee_scroll_offset,
+            selected_only: false,
             params,
             _tparam: PhantomData,
         }
+    }
+
+    pub fn selected_only(mut self, selected_only: bool) -> Self {
+        self.selected_only = selected_only;
+        self
     }
 }
 
@@ -98,7 +117,7 @@ impl<'a, It> Drawable for ListView<'a, It>
 where
     It: Iterator<Item = ListItem<'a>>,
 {
-    fn draw(self, dt: &mut DrawTarget<'_>, scale: u16, space: Space, point: Point) -> Space {
+    fn draw(mut self, dt: &mut DrawTarget<'_>, scale: u16, space: Space, point: Point) -> Space {
         let (margin, item_spacing, entry_height) = self.params.common_bounds(scale);
         let icon_size = self.params.icon_size.unwrap_or(0) * scale;
         let icon_spacing = self.params.icon_spacing * f32::from(scale);
@@ -124,7 +143,7 @@ where
             (self.selected_item - self.skip_offset, self.skip_offset)
         };
 
-        self.new_skip.send(skip_offset).unwrap();
+        self.feedback.report_skip_offset(skip_offset);
 
         for (i, item) in self
             .items
@@ -132,6 +151,10 @@ where
             .enumerate()
             .take(displayed_items)
         {
+            if self.selected_only && (i + 1 < selected_item || i > selected_item + 1) {
+                continue;
+            }
+
             let relative_offset = (i as f32 + (i > selected_item && has_subname) as i32 as f32)
                 * (entry_height + item_spacing);
             let x_offset = point.x + margin.left;
@@ -207,7 +230,40 @@ where
             };
 
             let font = &self.params.font;
-            font.draw(dt, item.name, font_size, pos, end_pos, color, &draw_opts);
+
+            if i == selected_item && !self.params.hide_marquee {
+                let available_width = end_pos.x - pos.x;
+                let text_width = font.measure_text_width(item.name, font_size);
+
+                if text_width > available_width {
+                    self.feedback
+                        .report_marquee_overflow(text_width - available_width);
+
+                    let clip = IntRect::new(
+                        IntPoint::new(pos.x as i32, 0),
+                        IntPoint::new(end_pos.x as i32, dt.height()),
+                    );
+                    dt.push_clip_rect(clip);
+
+                    let shifted_pos = Point::new(pos.x - self.marquee_scroll_offset, pos.y);
+                    let wide_end = Point::new(pos.x + text_width + MARQUEE_DRAW_PADDING, end_pos.y);
+                    font.draw(
+                        dt,
+                        item.name,
+                        font_size,
+                        shifted_pos,
+                        wide_end,
+                        color,
+                        &draw_opts,
+                    );
+
+                    dt.pop_clip();
+                } else {
+                    font.draw(dt, item.name, font_size, pos, end_pos, color, &draw_opts);
+                }
+            } else {
+                font.draw(dt, item.name, font_size, pos, end_pos, color, &draw_opts);
+            }
 
             if i == selected_item && has_subname {
                 if let Some(subname) = item.subname {
@@ -224,6 +280,18 @@ where
                         &draw_opts,
                     );
                 }
+            }
+
+            if i == selected_item {
+                let row_top = y_offset - (icon_size_f32 - font_size).max(0.) / 2.;
+                let row_height_with_gap =
+                    (entry_height + item_spacing) * if has_subname { 2.0 } else { 1.0 };
+                self.feedback.report_selected_item_rect(DamageRect {
+                    x: point.x as i32,
+                    y: row_top as i32,
+                    width: space.width as i32,
+                    height: row_height_with_gap.ceil() as i32,
+                });
             }
         }
 
@@ -258,6 +326,7 @@ mod tests {
                 right: 3.,
             },
             hide_actions: false,
+            hide_marquee: false,
             action_left_margin: 0.,
             item_spacing: 1.5,
             icon_spacing: 0.5,

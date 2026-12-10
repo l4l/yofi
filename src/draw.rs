@@ -1,6 +1,5 @@
 use std::f32::consts;
 
-use oneshot::Sender;
 pub use raqote::Point;
 use raqote::{DrawOptions, Path, PathBuilder, Source, StrokeStyle};
 
@@ -8,6 +7,7 @@ pub use background::Params as BgParams;
 pub use input_text::Params as InputTextParams;
 pub use list_view::{ListItem, Params as ListParams};
 
+use crate::feedback::{self, Feedback, FeedbackListener};
 use crate::{style::Radius, Color};
 
 pub type DrawTarget<'a> = raqote::DrawTarget<&'a mut [u32]>;
@@ -36,12 +36,13 @@ pub enum Widget<'a, It = std::iter::Empty<ListItem<'a>>> {
 
 pub struct Drawables<'a> {
     counter: u32,
-    tx: Option<oneshot::Sender<usize>>,
-    rx: Option<oneshot::Receiver<usize>>,
+    feedback: Option<Feedback>,
+    listener: Option<FeedbackListener>,
     state: &'a mut crate::state::State,
     background_config: BgParams,
     input_config: InputTextParams<'a>,
     list_config: ListParams,
+    selected_only: bool,
 }
 
 impl<'a> Drawables<'a> {
@@ -55,12 +56,13 @@ impl<'a> Drawables<'a> {
                 self.state.skip_offset(),
                 self.state.selected_item(),
                 self.state.selected_has_subitems(),
-                self.tx.take().unwrap(),
+                self.feedback.take().unwrap(),
+                self.state.marquee_scroll_offset(),
                 &self.list_config,
+                self.selected_only,
             ),
             4 => {
-                self.state
-                    .update_skip_offset(self.rx.take().unwrap().recv().unwrap());
+                self.listener.take().unwrap().apply(self.state);
                 return None;
             }
             _ => return None,
@@ -72,12 +74,15 @@ pub fn make_drawables<'c: 'it, 's: 'it, 'it>(
     config: &'c crate::config::Config,
     state: &'s mut crate::state::State,
     scale: u16,
+    selected_only: bool,
 ) -> (Drawables<'it>, Option<Space>) {
     let background_config = config.param();
     let input_config: InputTextParams<'_> = config.param();
     let list_config: ListParams = config.param();
 
-    state.process_entries();
+    if !selected_only {
+        state.process_entries();
+    }
 
     let space = if config.is_height_adaptive() {
         let input_space = input_config.occupied_space(scale);
@@ -94,17 +99,18 @@ pub fn make_drawables<'c: 'it, 's: 'it, 'it>(
         None
     };
 
-    let (tx, rx) = oneshot::channel();
+    let (feedback, listener) = feedback::channel();
     (
         Drawables {
             counter: 0,
-            tx: Some(tx),
-            rx: Some(rx),
+            feedback: Some(feedback),
+            listener: Some(listener),
             state,
 
             background_config,
             input_config,
             list_config,
+            selected_only,
         },
         space,
     )
@@ -115,22 +121,29 @@ impl<'a, It> Widget<'a, It> {
         Self::InputText(Box::new(input_text::InputText::new(text, params)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn list_view(
         items: It,
         skip_offset: usize,
         selected_item: usize,
         has_subitems: bool,
-        tx: Sender<usize>,
+        feedback: Feedback,
+        marquee_scroll_offset: f32,
         params: &'a ListParams,
+        selected_only: bool,
     ) -> Self {
-        Self::ListView(list_view::ListView::new(
-            items,
-            skip_offset,
-            selected_item,
-            has_subitems,
-            tx,
-            params,
-        ))
+        Self::ListView(
+            list_view::ListView::new(
+                items,
+                skip_offset,
+                selected_item,
+                has_subitems,
+                feedback,
+                marquee_scroll_offset,
+                params,
+            )
+            .selected_only(selected_only),
+        )
     }
 
     pub fn background(params: &'a BgParams) -> Self {
