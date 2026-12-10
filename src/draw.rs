@@ -42,6 +42,7 @@ pub struct Drawables<'a> {
     background_config: BgParams,
     input_config: InputTextParams<'a>,
     list_config: ListParams,
+    selected_only: bool,
 }
 
 impl<'a> Drawables<'a> {
@@ -58,6 +59,7 @@ impl<'a> Drawables<'a> {
                 self.feedback.take().unwrap(),
                 self.state.marquee_scroll_offset(),
                 &self.list_config,
+                self.selected_only,
             ),
             4 => {
                 self.listener.take().unwrap().apply(self.state);
@@ -72,12 +74,15 @@ pub fn make_drawables<'c: 'it, 's: 'it, 'it>(
     config: &'c crate::config::Config,
     state: &'s mut crate::state::State,
     scale: u16,
+    selected_only: bool,
 ) -> (Drawables<'it>, Option<Space>) {
     let background_config = config.param();
     let input_config: InputTextParams<'_> = config.param();
     let list_config: ListParams = config.param();
 
-    state.process_entries();
+    if !selected_only {
+        state.process_entries();
+    }
 
     let space = if config.is_height_adaptive() {
         let input_space = input_config.occupied_space(scale);
@@ -105,6 +110,7 @@ pub fn make_drawables<'c: 'it, 's: 'it, 'it>(
             background_config,
             input_config,
             list_config,
+            selected_only,
         },
         space,
     )
@@ -115,6 +121,7 @@ impl<'a, It> Widget<'a, It> {
         Self::InputText(Box::new(input_text::InputText::new(text, params)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn list_view(
         items: It,
         skip_offset: usize,
@@ -123,16 +130,20 @@ impl<'a, It> Widget<'a, It> {
         feedback: Feedback,
         marquee_scroll_offset: f32,
         params: &'a ListParams,
+        selected_only: bool,
     ) -> Self {
-        Self::ListView(list_view::ListView::new(
-            items,
-            skip_offset,
-            selected_item,
-            has_subitems,
-            feedback,
-            marquee_scroll_offset,
-            params,
-        ))
+        Self::ListView(
+            list_view::ListView::new(
+                items,
+                skip_offset,
+                selected_item,
+                has_subitems,
+                feedback,
+                marquee_scroll_offset,
+                params,
+            )
+            .selected_only(selected_only),
+        )
     }
 
     pub fn background(params: &'a BgParams) -> Self {

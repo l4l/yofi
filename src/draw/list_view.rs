@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use raqote::{AntialiasMode, DrawOptions, Image, IntPoint, IntRect, Point};
 
 use super::{DrawTarget, Drawable, Space};
-use crate::feedback::Feedback;
+use crate::feedback::{DamageRect, Feedback};
 use crate::font::{Font, FontBackend, FontColor};
 use crate::state::ContinuousMatch;
 use crate::style::Margin;
@@ -43,6 +43,7 @@ pub struct ListView<'a, It> {
     has_subitems: bool,
     feedback: Feedback,
     marquee_scroll_offset: f32,
+    selected_only: bool,
     params: &'a Params,
     _tparam: PhantomData<&'a ()>,
 }
@@ -55,6 +56,11 @@ impl Params {
         let font_size = f32::from(self.font_size * scale);
         let entry_height = font_size.max(f32::from(icon_size));
         (margin, item_spacing, entry_height)
+    }
+
+    pub fn row_step(&self, scale: u16) -> f32 {
+        let (_, item_spacing, entry_height) = self.common_bounds(scale);
+        entry_height + item_spacing
     }
 
     pub fn entries_fitted(&self, scale: u16, has_subname: bool, space: Space) -> usize {
@@ -95,9 +101,15 @@ impl<'a, It> ListView<'a, It> {
             has_subitems,
             feedback,
             marquee_scroll_offset,
+            selected_only: false,
             params,
             _tparam: PhantomData,
         }
+    }
+
+    pub fn selected_only(mut self, selected_only: bool) -> Self {
+        self.selected_only = selected_only;
+        self
     }
 }
 
@@ -139,6 +151,10 @@ where
             .enumerate()
             .take(displayed_items)
         {
+            if self.selected_only && (i + 1 < selected_item || i > selected_item + 1) {
+                continue;
+            }
+
             let relative_offset = (i as f32 + (i > selected_item && has_subname) as i32 as f32)
                 * (entry_height + item_spacing);
             let x_offset = point.x + margin.left;
@@ -264,6 +280,18 @@ where
                         &draw_opts,
                     );
                 }
+            }
+
+            if i == selected_item {
+                let row_top = y_offset - (icon_size_f32 - font_size).max(0.) / 2.;
+                let row_height_with_gap =
+                    (entry_height + item_spacing) * if has_subname { 2.0 } else { 1.0 };
+                self.feedback.report_selected_item_rect(DamageRect {
+                    x: point.x as i32,
+                    y: row_top as i32,
+                    width: space.width as i32,
+                    height: row_height_with_gap.ceil() as i32,
+                });
             }
         }
 

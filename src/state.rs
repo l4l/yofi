@@ -1,10 +1,18 @@
 use crate::draw::ListItem;
+use crate::feedback::DamageRect;
 use crate::input_parser::InputValue;
 use crate::mode::{EvalInfo, Mode};
 pub use filtered_lines::ContinuousMatch;
 use filtered_lines::FilteredLines;
 
 mod filtered_lines;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirtyState {
+    Clean,
+    MarqueeOnly,
+    Full,
+}
 
 struct MarqueeState {
     scroll_offset: f32,
@@ -86,7 +94,8 @@ pub struct State {
     filtered_lines: FilteredLines,
     inner: Mode,
     marquee: MarqueeState,
-    dirty: bool,
+    dirty: DirtyState,
+    marquee_damage_rect: Option<DamageRect>,
 }
 
 impl State {
@@ -99,20 +108,39 @@ impl State {
             filtered_lines: FilteredLines::unfiltred(inner.entries_len()),
             inner,
             marquee: MarqueeState::new(),
-            dirty: true,
+            dirty: DirtyState::Full,
+            marquee_damage_rect: None,
         }
     }
 
     pub fn mark_dirty(&mut self) {
-        self.dirty = true;
+        self.dirty = DirtyState::Full;
+    }
+
+    pub fn mark_marquee_dirty(&mut self) {
+        if self.dirty == DirtyState::Clean {
+            self.dirty = DirtyState::MarqueeOnly;
+        }
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.dirty != DirtyState::Clean
+    }
+
+    pub fn is_marquee_only_dirty(&self) -> bool {
+        self.dirty == DirtyState::MarqueeOnly
     }
 
     pub fn clear_dirty(&mut self) {
-        self.dirty = false;
+        self.dirty = DirtyState::Clean;
+    }
+
+    pub fn set_marquee_damage_rect(&mut self, rect: Option<DamageRect>) {
+        self.marquee_damage_rect = rect;
+    }
+
+    pub fn marquee_damage_rect(&self) -> Option<DamageRect> {
+        self.marquee_damage_rect
     }
 
     pub fn remove_input_char(&mut self) {
@@ -200,12 +228,12 @@ impl State {
             }
             None => {
                 self.marquee.last_frame_time = Some(time_ms);
-                self.mark_dirty();
                 return;
             }
         };
         self.marquee.last_frame_time = Some(time_ms);
-        self.mark_dirty();
+
+        let old_offset = self.marquee.scroll_offset;
 
         if self.marquee.pause_remaining > 0.0 {
             self.marquee.pause_remaining -= delta;
@@ -214,14 +242,17 @@ impl State {
                 self.marquee.scroll_offset = 0.0;
                 self.marquee.pause_remaining = LOOP_PAUSE;
             }
-            return;
+        } else {
+            self.marquee.scroll_offset += SCROLL_SPEED * delta / 1000.0;
+
+            if self.marquee.scroll_offset >= self.marquee.overflow_width {
+                self.marquee.scroll_offset = self.marquee.overflow_width;
+                self.marquee.pause_remaining = END_PAUSE;
+            }
         }
 
-        self.marquee.scroll_offset += SCROLL_SPEED * delta / 1000.0;
-
-        if self.marquee.scroll_offset >= self.marquee.overflow_width {
-            self.marquee.scroll_offset = self.marquee.overflow_width;
-            self.marquee.pause_remaining = END_PAUSE;
+        if self.marquee.scroll_offset != old_offset {
+            self.mark_marquee_dirty();
         }
     }
 

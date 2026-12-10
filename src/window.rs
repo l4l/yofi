@@ -257,12 +257,16 @@ impl Window {
         }
 
         const FORMAT: protocol::wl_shm::Format = protocol::wl_shm::Format::Argb8888;
-        let mut buffer = self.buffer.take().unwrap_or_else(|| {
-            self.pool
-                .create_buffer(width, height, stride, FORMAT)
-                .expect("create buffer")
-                .0
-        });
+        let mut buffer = match self.buffer.take() {
+            Some(buffer) => buffer,
+            None => {
+                self.state.mark_dirty();
+                self.pool
+                    .create_buffer(width, height, stride, FORMAT)
+                    .expect("create buffer")
+                    .0
+            }
+        };
 
         let overlay = self.surface.is_overlay();
         let (content_w, content_h) = if overlay {
@@ -286,6 +290,7 @@ impl Window {
                     .create_buffer(width, height, stride, FORMAT)
                     .expect("create buffer");
                 buffer = second_buffer;
+                self.state.mark_dirty();
                 canvas
             }
         };
@@ -315,9 +320,11 @@ impl Window {
                 (content_w as f32, content_h as f32),
             );
         }
-        crate::render_to_buffer(&self.config, &mut self.state, self.scale, canvas, viewport);
 
-        self.surface.damage_buffer(0, 0, width, height);
+        let damage =
+            crate::render_to_buffer(&self.config, &mut self.state, self.scale, canvas, viewport);
+        self.surface
+            .damage_buffer(damage.x, damage.y, damage.width, damage.height);
         if self.state.is_marquee_animating() {
             self.surface.frame(&self.qh, (*self.surface).clone());
         }
